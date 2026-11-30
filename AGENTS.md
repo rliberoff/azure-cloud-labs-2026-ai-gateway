@@ -26,7 +26,7 @@ If two applicable sources conflict, or one cannot be loaded, stop the affected w
 | [`.apm/skills/`](.apm/skills/) | Skills authored in this repository. Edit them here |
 | [`.github/`](.github/) | GitHub repository-specific configurations, Copilot instructions, scoped instruction files, custom agents, skills and more |
 | `apm_modules/` | APM package cache. Ignored by Git |
-| [`docs/`](docs/) | Session material in Spanish: the slide deck and the demo guide with the portal steps |
+| [`docs/`](docs/) | Session guide in Spanish with provisioning, portal steps and gateway checks |
 | [`inf/`](inf/) | Terraform IaC roots: `backend/` creates the state foundation; `resources/` creates the demo resources with per-environment remote state |
 | [`src/demo/`](src/demo/) | Python demo scripts, managed with `uv` from the root [`pyproject.toml`](pyproject.toml) and [`uv.lock`](uv.lock) |
 | [`src/a2a_agent/`](src/a2a_agent/) | A2A agent of demo 3, a container image with its own `requirements.txt` that `azd deploy` builds and deploys to Azure Container Apps |
@@ -35,11 +35,11 @@ If two applicable sources conflict, or one cannot be loaded, stop the affected w
 
 The demo has two Terraform roots: `backend` creates the remote-state foundation and `resources` creates the demo resources with per-environment remote state. Follow the Terraform source and `azure.yaml` to determine what `azd` will provision.
 
-No resource is created or modified from a portal, with the exceptions decided by the repository owner, because
-they have no documented infrastructure-as-code path and they are what the session shows live:
+Use Terraform for provisioning. The following operations are performed in a portal during the session:
 
-- Demo 1: associating the Foundry AI Gateway with the API Management instance, creating the MCP tool and the
-  agent in the Foundry portal, and setting the policies of the resulting MCP API in the Azure portal.
+- Demo 1: edit the rate and IP policies of the Learn MCP API in the Azure portal; preserve the
+  credential-stripping rules that Terraform seeds on that API. Terraform creates the Foundry project connection
+  with the full `APIM_MCP_URL` and the `learn-mcp-client` key, and the prompt agent that uses it.
 - Demo 3: importing the A2A agent API into API Management, because API Management has no published ARM schema
   for A2A APIs, and its subscription and policy settings.
 - Azure AI Gateway telemetry export (OTLP to Application Insights), configured in the Azure AI Gateway portal.
@@ -68,8 +68,8 @@ Each module owns its resource, its diagnostic settings and the role assignments 
 | :--- | :--- | :--- |
 | `resources` | `log` | Log Analytics workspace shared by gateway logs, container logs and Application Insights |
 | `resources` | `appi` | Workspace-based Application Insights with local authentication disabled |
-| `resources` | `aif` | Foundry account (`AIServices`) with project, model deployment and Application Insights connections |
-| `resources` | `apim` | API Management v2 instance with service-level logging and the all-APIs subscription of the demo 3 client |
+| `resources` | `aif` | Foundry account (`AIServices`) with project, model deployment, Application Insights connections, the `learn-mcp-apim` MCP connection, the `learn-mcp-agent` prompt agent of demo 1, the deployer's Foundry User role that the agent waits for, and the project identity's Monitoring Metrics Publisher role that agent traces need |
+| `resources` | `apim` | API Management v2 instance with service-level logging, the Learn MCP proxy and its API-scoped subscription, and the separate all-APIs subscription of the demo 3 client |
 | `resources` | `aigw` | Azure AI Gateway with the Foundry model provider, model, alias and federated MCP server, and its role on the Foundry account |
 | `resources` | `cr` | Container registry of the A2A agent image, with the admin user disabled |
 | `resources` | `id` | User-assigned identity of the A2A agent, with its pull role on the registry and its role on the Foundry account |
@@ -89,7 +89,8 @@ All resources carry the tags from `local.tags`: `createdWith`, `createdAt`, `pro
 | :--- | :--- | :--- |
 | Terraform | `>= 1.16.5` | Every Terraform root declares this minimum |
 | `azurerm` | `~> 5.9.0` | Every Terraform root uses this constraint |
-| `azapi` | `~> 2.13.0` | The `resources` root uses it for Azure AI Gateway and for properties that `azurerm` does not expose; every use is commented |
+| `azapi` | `~> 2.13.0` | The `resources` root uses it for Azure AI Gateway, for the Foundry agent on the project data plane, for the ephemeral read of the Learn MCP subscription key, and for properties that `azurerm` does not expose; every use is commented |
+| `random` | `~> 3.9.0` | The `resources` root uses it for the suffix of globally unique names, which changes on every new environment |
 | Azure AI Gateway API | `2026-11-01` | Generally available ARM API version of `Microsoft.ApiManagement/aigateways` |
 | Python | `>= 3.11, < 3.14` | Demo scripts; the A2A agent image uses Python 3.13 |
 

@@ -1,18 +1,18 @@
 # Ni un agente sin pasar por Recepción: APIM y AI Gateway para MCP y A2A
 
-Código de las demos de la sesión de 45 minutos de [Azure Cloud Lab 2026](https://www.azurecloudlab.net/), pensada para principiantes. Tus agentes llaman a herramientas por MCP, hablan con otros agentes por A2A y consumen modelos sin parar; aquí ponemos una recepción delante de todo ese tráfico con Azure API Management (APIM), el AI Gateway de Microsoft Foundry y Azure AI Gateway.
+Código de las demos de la sesión de 45 minutos de [Azure Cloud Lab 2026](https://www.azurecloudlab.net/). Un mismo agente puede enviar sus preguntas a un modelo por **Azure AI Gateway** y consultar Microsoft Learn por **Azure API Management (APIM)**. También puedes enviar ambas llamadas por Azure AI Gateway y comparar las herramientas que recibe el agente.
 
-La presentación está en [`docs/AzureCloudLab2026-Ni-un-agente-sin-pasar-por-Recepcion.pptx`](docs/AzureCloudLab2026-Ni-un-agente-sin-pasar-por-Recepcion.pptx) y los pasos de cada demo, incluidos los que se hacen en un portal, en la [guía de la demo](docs/guia-demo.md).
+El 17 de noviembre, en [Microsoft Ignite 2026](https://techcommunity.microsoft.com/blog/integrationsonazureblog/azure-ai-gateway-is-now-generally-available-ship-faster-stay-in-control/4572644), Microsoft anunció la disponibilidad general de Azure AI Gateway. Lo que estaba en vista previa como nivel de APIM es ahora un recurso independiente (`Microsoft.ApiManagement/aigateways`). APIM (`Microsoft.ApiManagement/service`) conserva sus capacidades de IA y sigue gestionando APIs, políticas y suscripciones. La [comparativa de Microsoft Learn](https://learn.microsoft.com/azure/ai-gateway/compare-api-management-service) explica cuándo usar cada producto.
 
 ## Las tres demos
 
 | Demo | Qué se ve | Dónde se ponen las normas |
 | :--- | :--- | :--- |
-| 1. MCP gobernado desde Foundry | Un agente de Foundry usa la herramienta MCP de Microsoft Learn a través del AI Gateway de Foundry, que por debajo es APIM | Políticas `rate-limit-by-key` e `ip-filter` en la API MCP de APIM, desde Azure portal |
-| 2. MCP federado en Azure AI Gateway | Un agente de Microsoft Agent Framework usa un único endpoint MCP y el modelo, los dos a través de Azure AI Gateway | Lista de herramientas permitidas, límite de peticiones y de tokens por identidad y filtro por IP, en Terraform |
+| 1. Foundry con MCP en APIM | Un agente de Foundry usa el endpoint MCP que Terraform publica en APIM para Microsoft Learn | Suscripción limitada a la API; `rate-limit-by-key` e `ip-filter` se muestran en el portal de Azure |
+| 2. Un modelo, dos rutas MCP | Un agente de Microsoft Agent Framework usa el alias `chat` en Azure AI Gateway. Para las herramientas elige el servidor federado o el proxy de APIM | El gateway dedicado aplica el límite de tokens al modelo. La lista permitida, el límite de peticiones y el filtro IP solo se aplican al MCP federado |
 | 3. A2A en APIM | Un agente A2A en Azure Container Apps se publica detrás de APIM, que reescribe su tarjeta y pide clave de suscripción | Suscripción obligatoria y políticas de la API A2A, desde Azure portal |
 
-En ninguna se cambia el código del servidor MCP ni el de los agentes.
+Cambiar de ruta no requiere modificar el servidor MCP de Microsoft Learn ni desplegar un segundo modelo.
 
 ## Arquitectura
 
@@ -23,10 +23,10 @@ flowchart LR
     subgraph azure["Grupo de recursos del entorno"]
         subgraph foundry["Microsoft Foundry"]
             agent["Agente de Foundry<br/>(demo 1, portal)"]
-            model["Despliegue gpt-6-luna"]
+            model["Despliegue gpt-5-mini"]
         end
         subgraph apim["Azure API Management v2"]
-            mcpapi["API MCP del AI Gateway<br/>de Foundry (demo 1)"]
+            mcpapi["Proxy MCP de Microsoft Learn<br/>(demos 1 y 2)"]
             a2aapi["API A2A<br/>(demo 3, portal)"]
         end
         subgraph aigw["Azure AI Gateway"]
@@ -45,31 +45,25 @@ flowchart LR
     agent --> mcpapi --> learn
     presenter -- "2. Entra ID" --> alias --> model
     presenter -- "2. Entra ID" --> tools --> learn
+    presenter -- "2. Alternativa: clave MCP" --> mcpapi
     presenter -- "3. Clave de suscripción" --> a2aapi --> glossary
     glossary -- "Identidad administrada" --> model
     apim --> appi
+    aigw -.->|OTLP opcional| appi
 ```
 
 ## Arranque rápido
 
-Sigue la [guía de la demo](docs/guia-demo.md) para los requisitos y los pasos en los portales. El despliegue base es este:
+Prepara un entorno DEV aislado con la [guía de la demo](docs/guia-demo.md). Una vez aprovisionada la capa `resources`, puedes comparar las dos rutas sin crear el agente de Foundry ni importar el agente A2A:
 
 ```powershell
-azd config set auth.useAzCliAuth true
-az login --tenant <tenant-id>
-az account set --subscription <subscription-id>
-azd env new <id-entorno>
-azd env set AZURE_SUBSCRIPTION_ID <subscription-id>
-azd env set AZURE_LOCATION swedencentral
-azd env set APIM_PUBLISHER_EMAIL <tu-email>
-azd provision backend --preview
-azd provision
-azd deploy
-uv sync
+uv sync --locked
+uv run python -m demo.demo2_ai_gateway_mcp herramientas --mcp apim
 uv run python -m demo.demo2_ai_gateway_mcp herramientas
+uv run python -m demo.demo2_ai_gateway_mcp preguntar --mcp apim "Busca en Microsoft Learn qué es MCP."
 ```
 
-Todo se levanta con `azd`, que ejecuta Terraform por debajo: nunca hace falta lanzar `terraform` a mano. `azd provision` aprovisiona las dos capas de [`azure.yaml`](azure.yaml) en orden (`backend` y después `resources`), `azd deploy` construye y publica el agente A2A en Azure Container Apps y `uv sync` instala las dependencias de Python. El último comando lista las herramientas que publica Azure AI Gateway.
+APIM muestra los nombres originales de Learn; el gateway dedicado muestra las herramientas permitidas con el prefijo `learn_`. En el último comando, comprueba los dos destinos impresos: el modelo usa el alias en Azure AI Gateway y la herramienta usa APIM. La clave de suscripción no se imprime.
 
 ## Estructura del repositorio
 
@@ -80,11 +74,11 @@ Todo se levanta con `azd`, que ejecuta Terraform por debajo: nunca hace falta la
 | [`inf/resources/`](inf/resources/) | Capa 2: Microsoft Foundry, API Management, Azure AI Gateway, Azure Container Apps, Log Analytics y Application Insights |
 | [`src/demo/`](src/demo/) | Scripts de las tres demos |
 | [`src/a2a_agent/`](src/a2a_agent/) | Agente A2A de la demo 3 y su `Dockerfile` |
-| [`docs/`](docs/) | Presentación y guía de la demo |
+| [`docs/guia-demo.md`](docs/guia-demo.md) | Aprovisionamiento, pasos en los portales, comprobaciones y limpieza |
 
 ## Coste y limpieza
 
-Los recursos tienen coste mientras existen, sobre todo API Management Basic v2, Azure AI Gateway, la réplica del agente en Azure Container Apps y el consumo de tokens. Al terminar, desconecta el AI Gateway en el portal de Foundry y elimina el entorno:
+APIM Basic v2, los tokens del modelo, los registros y los contenedores pueden generar costes. El [anuncio de precios de Azure AI Gateway](https://techcommunity.microsoft.com/blog/integrationsonazureblog/azure-ai-gateway-is-now-generally-available-ship-faster-stay-in-control/4572644) distingue las peticiones del gateway del consumo del modelo; una franquicia de peticiones no hace gratuita la demo. Al terminar, comprueba que tienes seleccionado tu entorno DEV y elimínalo:
 
 ```powershell
 azd down
