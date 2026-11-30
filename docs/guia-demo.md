@@ -126,6 +126,24 @@ Portal de Foundry, Azure portal con API Management, portal de Azure AI Gateway (
 
 ## Demo 1: gobernar un servidor MCP desde Foundry
 
+### Qué se quiere explicar en la demo 1
+
+Un agente de Foundry que usa herramientas MCP habla con servidores externos, y nadie revisa esas llamadas si van directas. API Management actúa como recepción: el agente no llama a Microsoft Learn, sino a una ruta de APIM que valida la suscripción, elimina las credenciales antes de reenviar y aplica las reglas de la organización.
+
+El mensaje clave es que la gobernanza vive en el gateway, no en el agente ni en el servidor MCP. Las reglas se cambian en caliente desde el portal de Azure, y ni el agente ni Learn cambian. Además, Foundry ya no crea esa ruta ni reescribe la URL por ti: la herramienta tiene que apuntar explícitamente al endpoint de APIM, y aquí lo hace Terraform con la conexión `learn-mcp-apim`.
+
+### Qué se demuestra en la demo 1
+
+| Paso | Qué demuestra |
+| :--- | :--- |
+| 1 | La herramienta del agente apunta a `APIM_MCP_URL` y el agente responde con datos de Learn obtenidos a través de APIM |
+| 2 | Las reglas se añaden en la política de la API, en directo, sin volver a desplegar el agente |
+| 3 | APIM corta las llamadas con un `429` cuando se supera el límite; quien llama es el servicio de agentes de Foundry, no tu equipo |
+| 4 | Un filtro de IP bloquea al agente con un `403`, igual que a cualquier otro cliente de la API |
+| 5 | APIM centraliza las métricas por código de respuesta, pero no ve lo que pasa dentro de la herramienta |
+
+### Pasos de la demo 1
+
 1. Enseña en Foundry la conexión de la herramienta al endpoint MCP de APIM. En el terminal:
 
    ```powershell
@@ -158,6 +176,26 @@ Portal de Foundry, Azure portal con API Management, portal de Azure AI Gateway (
 5. Quita el filtro y enseña en API Management las métricas por código de respuesta. Recuerda que el gateway no ve lo que ocurre dentro de la herramienta: eso está en los registros del servidor MCP.
 
 ## Demo 2: MCP federado en Azure AI Gateway
+
+### Qué se quiere explicar en la demo 2
+
+Azure AI Gateway es un servicio dedicado que gobierna a la vez el modelo y las herramientas de un agente. El agente no conoce el despliegue de Foundry ni el servidor MCP real: pide el modelo por su alias `chat` y usa un servidor MCP federado, `learn`, que añade un espacio de nombres y solo publica las herramientas permitidas.
+
+El mensaje clave es que la gobernanza se declara como código y se aplica por identidad. Terraform define el catálogo, los límites y el filtro de IP, y el agente se autentica con su token de Microsoft Entra ID, sin claves. Frente a la demo 1, aquí no se edita ninguna política en el portal: los cambios pasan por `azd provision`.
+
+### Qué se demuestra en la demo 2
+
+| Paso | Qué demuestra |
+| :--- | :--- |
+| 1 | El modelo, el alias y el servidor MCP son configuración declarativa creada por Terraform |
+| 2 | El gateway filtra el catálogo: Learn publica tres herramientas y el agente solo ve las dos permitidas, con el prefijo `learn_` |
+| 3 | El modelo y las herramientas pasan por el mismo gateway con la identidad de quien pregunta, sin claves |
+| 4 | El servidor de herramientas limita las peticiones por identidad y responde `429` al superar el límite |
+| 5 | El filtro de IP se cambia como código, con `azd provision`, y bloquea con un `403` |
+| 6 | **Monitoring** muestra en un solo sitio el estado, los tokens y el backend de cada llamada |
+| Variante | Los dos servicios se complementan: el modelo pasa por Azure AI Gateway y la herramienta por APIM, y cada uno aplica sus propias reglas |
+
+### Pasos de la demo 2
 
 1. En el portal de Azure AI Gateway, enseña en **Catalog** el modelo, el alias `chat` y el servidor MCP `learn`, con su espacio de nombres y la lista de herramientas permitidas. Todo lo creó Terraform, en [`inf/resources/modules/aigw`](../inf/resources/modules/aigw/main.tf).
 2. Lista lo que ve el agente: solo las herramientas permitidas, con el prefijo `learn_`:
@@ -201,6 +239,26 @@ El terminal muestra el alias de modelo en Azure AI Gateway y el endpoint MCP de 
 Para ajustar el límite de la ráfaga antes de la sesión, configura `AIGW_TOOL_REQUESTS_PER_MINUTE` en el entorno de `azd`. Revisa `azd provision resources --preview` antes de aplicar cambios de límites o de IP.
 
 ## Demo 3: publicar un agente A2A detrás de API Management
+
+### Qué se quiere explicar en la demo 3
+
+Los agentes también se llaman entre sí, y con el protocolo A2A (Agent2Agent) cada agente se describe en una tarjeta pública. Un agente publicado tal cual queda abierto: cualquiera que conozca su URL puede llamarlo, sin control de acceso, límites ni trazabilidad común.
+
+El mensaje clave es que un agente se publica como cualquier otra API. API Management importa el agente desde su tarjeta, publica una tarjeta propia que apunta al gateway y le aplica suscripciones, límites y observabilidad, sin cambiar el código del agente que se ejecuta en Azure Container Apps.
+
+### Qué se demuestra en la demo 3
+
+| Paso | Qué demuestra |
+| :--- | :--- |
+| 1 | El agente se describe a sí mismo con su tarjeta y es accesible directamente en Azure Container Apps |
+| 2 | API Management entiende A2A y crea la API a partir de la tarjeta del agente |
+| 3 | El acceso al agente pasa a requerir una suscripción de API Management |
+| 4 | Preparación: guarda las URL del agente publicado para los pasos siguientes |
+| 5 | Los clientes descubren el agente gobernado: la tarjeta de API Management apunta al gateway, usa JSON-RPC y anuncia la clave de suscripción |
+| 6 | Con clave, el agente responde; sin clave, API Management lo rechaza con un `401` antes de llegar al agente |
+| 7 | API Management limita las llamadas por suscripción, y Application Insights traza la llamada de extremo a extremo con el `gen_ai.agent.id` del agente |
+
+### Pasos de la demo 3
 
 1. Enseña la tarjeta del agente tal y como la sirve Azure Container Apps:
 
