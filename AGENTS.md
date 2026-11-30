@@ -68,7 +68,7 @@ Each module owns its resource, its diagnostic settings and the role assignments 
 | :--- | :--- | :--- |
 | `resources` | `log` | Log Analytics workspace shared by gateway logs, container logs and Application Insights |
 | `resources` | `appi` | Workspace-based Application Insights with local authentication disabled |
-| `resources` | `aif` | Foundry account (`AIServices`) with project, model deployment, Application Insights connections, the `learn-mcp-apim` MCP connection, the `learn-mcp-agent` prompt agent of demo 1, the deployer's Foundry User role that the agent waits for, and the project identity's Monitoring Metrics Publisher role that agent traces need |
+| `resources` | `aif` | Foundry account (`AIServices`) with project, model deployment, Application Insights connections, the `learn-mcp-apim` MCP connection, the `learn-mcp-agent` prompt agent of demo 1, the deployer's Foundry User role that the agent waits for, and the Monitoring Metrics Publisher roles of the account and project identities that agent traces need |
 | `resources` | `apim` | API Management v2 instance with service-level logging, the Learn MCP proxy and its API-scoped subscription, and the separate all-APIs subscription of the demo 3 client |
 | `resources` | `aigw` | Azure AI Gateway with the Foundry model provider, model, alias and federated MCP server, and its role on the Foundry account |
 | `resources` | `cr` | Container registry of the A2A agent image, with the admin user disabled |

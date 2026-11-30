@@ -76,16 +76,23 @@ resource "azurerm_cognitive_deployment" "this" {
 # https://github.com/microsoft-foundry/foundry-samples/blob/main/infrastructure/infrastructure-setup-bicep/01-connections/connection-application-insights.bicep
 # azapi is used because azurerm has no project-level connection resource, and because sensitive_body is
 # write-only: the connection string is sent to Azure but never stored in the Terraform state.
+# Application Insights has local authentication disabled, so both connections authenticate with a managed identity
+# instead of a key, with the connection string in metadata. Foundry Agent Service only sent server-side agent traces
+# once the account-level connection used ProjectManagedIdentity and the account identity could publish to
+# Application Insights; a key-based account connection silently drops them. The published schemas omit
+# ProjectManagedIdentity, but ARM accepts it with this API version, so AzAPI schema validation is disabled.
+# https://learn.microsoft.com/azure/foundry/observability/how-to/trace-ingestion-entra-authentication
 resource "azapi_resource" "account_connection_appi" {
-  type      = "Microsoft.CognitiveServices/accounts/connections@2025-06-01"
-  name      = "${var.name}-appi"
-  parent_id = azurerm_cognitive_account.this.id
+  type                      = "Microsoft.CognitiveServices/accounts/connections@2026-05-01"
+  name                      = "${var.name}-appi"
+  parent_id                 = azurerm_cognitive_account.this.id
+  schema_validation_enabled = false
 
   body = {
     properties = {
       category      = "AppInsights"
       target        = var.application_insights_id
-      authType      = "ApiKey"
+      authType      = "ProjectManagedIdentity"
       isSharedToAll = true
       metadata = {
         ApiType    = "Azure"
@@ -96,18 +103,22 @@ resource "azapi_resource" "account_connection_appi" {
 
   sensitive_body = {
     properties = {
-      credentials = {
-        key = var.application_insights_connection_string
+      metadata = {
+        ApplicationInsightsConnectionString = var.application_insights_connection_string
       }
     }
   }
 }
 
-# Application Insights has local authentication disabled, so the project connection that Foundry uses for agent
-# traces authenticates with the project managed identity instead of a key. The connection string goes in metadata,
-# sent through sensitive_body so it stays out of the state. The published schemas omit ProjectManagedIdentity, but
-# ARM accepts it with this API version, so AzAPI schema validation is disabled for this resource.
-# https://learn.microsoft.com/azure/foundry/observability/how-to/trace-ingestion-entra-authentication
+# Foundry Agent Service publishes agent traces through the account-level connection with the account identity.
+resource "azurerm_role_assignment" "account_appi_metrics_publisher" {
+  scope              = var.application_insights_id
+  role_definition_id = "${local.role_definition_id_prefix}/${local.role_monitoring_metrics_publisher}"
+  principal_id       = azurerm_cognitive_account.this.identity[0].principal_id
+  principal_type     = "ServicePrincipal"
+}
+
+# The project connection uses the same managed-identity authentication as the account connection.
 resource "azapi_resource" "project_connection_appi" {
   type                      = "Microsoft.CognitiveServices/accounts/projects/connections@2026-05-01"
   name                      = "${var.project_name}-appi"
@@ -136,7 +147,8 @@ resource "azapi_resource" "project_connection_appi" {
   }
 }
 
-# Foundry Agent Service ingests the server-side traces of the project agents with the project managed identity.
+# The project identity also publishes to Application Insights, as the Foundry documentation for Entra-authenticated
+# trace ingestion requires.
 resource "azurerm_role_assignment" "project_appi_metrics_publisher" {
   scope              = var.application_insights_id
   role_definition_id = "${local.role_definition_id_prefix}/${local.role_monitoring_metrics_publisher}"
