@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
+
+name: ni-un-agente-sin-pasar-por-recepcion
+
+# Terraform layers are opaque to azd dependency inference, so every dependency is declared with dependsOn.
+infra:
+  provider: terraform
+  layers:
+    # Stage 1: remote state storage. Its own state stays local, inside the ignored .azure folder.
+    - name: backend
+      path: ./inf/backend
+
+    # Stage 2: Foundry, API Management, Azure AI Gateway, Azure Container Apps and observability.
+    - name: resources
+      path: ./inf/resources
+      dependsOn:
+        - backend
+
+services:
+  # A2A agent of demo 3. azd builds the image in the container registry and deploys it to the container app
+  # tagged azd-service-name: a2a-agent.
+  a2a-agent:
+    project: ./src/a2a_agent
+    language: python
+    host: containerapp
+    docker:
+      path: ./Dockerfile
+      remoteBuild: true
