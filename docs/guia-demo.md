@@ -250,7 +250,9 @@ El mensaje clave es que la gobernanza se declara como código y se aplica por id
    azd provision resources
    ```
 
-6. En **Monitoring**, enseña el estado de cada llamada, los tokens y el backend que la atendió.
+6. **Portal.** Abre el [portal de Azure AI Gateway](https://ai.gateway.azure.com), inicia sesión y selecciona el gateway `aigw-<id-entorno>-…` de tu entorno. En el menú del gateway, selecciona **Monitoring** y elige un intervalo de tiempo que incluya las llamadas de la demo.
+
+   En **Models** enseña las peticiones del modelo y el consumo de tokens; en **Tools**, las llamadas al servidor MCP. En **Traces**, abre una petición para mostrar su estado, el alias y el modelo backend que la atendió. Para que el panel muestre datos, configura antes Application Insights como destino de métricas, registros y trazas, como se indica en el paso 4 de preparación, y asegúrate de tener permisos de lectura sobre esos datos. Si no aparecen llamadas, comprueba el intervalo de tiempo, la configuración de las señales y el posible retraso de ingesta. Consulta [cómo inspeccionar peticiones y uso](https://ai.gateway.azure.com/docs/observability/inspect-requests).
 
 Para mostrar los dos servicios en una misma pregunta, quita primero el filtro de bloqueo de APIM de la demo 1 y ejecuta:
 
@@ -277,7 +279,7 @@ El mensaje clave es que un agente se publica como cualquier otra API. API Manage
 | 1 | El agente se describe a sí mismo con su tarjeta y es accesible directamente en Azure Container Apps |
 | 2 | API Management entiende A2A y crea la API a partir de la tarjeta del agente |
 | 3 | El acceso al agente pasa a requerir una suscripción de API Management |
-| 4 | Preparación: guarda las URL del agente publicado para los pasos siguientes |
+| 4 | Comprueba las URL previstas del agente publicado para los pasos siguientes |
 | 5 | Los clientes descubren el agente gobernado: la tarjeta de API Management apunta al gateway, usa JSON-RPC y anuncia la clave de suscripción |
 | 6 | Con clave, el agente responde; sin clave, API Management lo rechaza con un `401` antes de llegar al agente |
 | 7 | API Management limita las llamadas por suscripción, y Application Insights traza la llamada de extremo a extremo con el `gen_ai.agent.id` del agente |
@@ -290,14 +292,16 @@ El mensaje clave es que un agente se publica como cualquier otra API. API Manage
    azd env get-value A2A_AGENT_CARD_URL
    ```
 
-2. **Portal.** En Azure portal, abre API Management y ve a **APIs › + Add API › A2A Agent**. Pega la URL de la tarjeta y pulsa **Next**. Comprueba la **Runtime URL** y el **Agent ID**, pon como nombre `Glosario de la recepción` y como ruta base `glosario`, y pulsa **Create**.
+2. **Portal.** En Azure portal, abre API Management y ve a **APIs › + Add API › A2A Agent**. Pega la URL de la tarjeta y pulsa **Next**. Comprueba la **Runtime URL** y el **Agent ID**, pon como nombre `Glosario de la recepción` y como ruta base `glosario-de-la-recepcion`, y pulsa **Create**.
 3. **Portal.** En **Settings › Subscription**, activa **Subscription required**.
-4. Copia de la página **Overview** de la API las dos URL y guárdalas en el entorno:
+4. Comprueba las URL que Terraform ha guardado en el entorno de `azd`. Son las previstas para la ruta base `glosario-de-la-recepcion`, no una confirmación de que la API exista. Compáralas con **Base URL** y **Agent card URL** en **Overview** de la API antes de continuar:
 
    ```powershell
-   azd env set APIM_A2A_URL (Read-Host "A2A base URL from API Management")
-   azd env set APIM_A2A_AGENT_CARD_URL (Read-Host "Agent card URL from API Management")
+   azd env get-value APIM_A2A_URL
+   azd env get-value APIM_A2A_AGENT_CARD_URL
    ```
+
+   Si no coinciden, comprueba la ruta base y el gateway seleccionados en APIM. Si faltan las salidas en un entorno existente, revisa `azd provision resources --preview` y vuelve a aprovisionar la capa antes de continuar.
 
 5. Compara las dos tarjetas: la de API Management apunta al gateway, usa JSON-RPC y pide la clave de suscripción:
 

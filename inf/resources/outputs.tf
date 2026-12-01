@@ -61,6 +61,16 @@ output "APIM_A2A_SUBSCRIPTION_ID" {
   value       = module.apim.a2a_client_subscription_id
 }
 
+output "APIM_A2A_URL" {
+  description = "Expected JSON-RPC endpoint after importing the A2A agent in API Management with the glosario-de-la-recepcion base path."
+  value       = "${trimsuffix(module.apim.gateway_url, "/")}/glosario-de-la-recepcion"
+}
+
+output "APIM_A2A_AGENT_CARD_URL" {
+  description = "Expected agent card endpoint after importing the A2A agent in API Management with the glosario-de-la-recepcion base path."
+  value       = "${trimsuffix(module.apim.gateway_url, "/")}/glosario-de-la-recepcion/agent-card.json"
+}
+
 output "AI_GATEWAY_NAME" {
   description = "Name of the Azure AI Gateway."
   value       = module.aigw.name

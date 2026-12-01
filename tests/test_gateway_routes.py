@@ -1,6 +1,7 @@
 import json
 import time
 import unittest
+import warnings
 from contextlib import redirect_stdout
 from datetime import UTC, datetime
 from io import StringIO
@@ -9,6 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from azure.core.credentials import AccessToken
+from mcp import MCPDeprecationWarning
 from openai import APITimeoutError, BadRequestError
 
 from demo import config, demo1_foundry_mcp, demo2_ai_gateway_mcp, print_request
@@ -61,6 +63,34 @@ class GatewayRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requested_scopes, {("https://ai.gateway.azure.com/.default",)})
         self.assertNotIn("apim-key", self.console.getvalue())
         self.assertNotIn("gateway-token", self.console.getvalue())
+
+    async def test_agent_suppresses_only_the_known_ping_warning(self):
+        demo = demo2_ai_gateway_mcp
+        self.enterContext(patch.object(demo, "load_settings", return_value=self.settings))
+        self.enterContext(patch.object(demo, "_mcp_connection", return_value=("https://aigw.example/mcp", {})))
+        self.enterContext(patch.object(demo, "credential"))
+        self.enterContext(patch.object(demo, "OpenAIChatClient"))
+        self.enterContext(patch.object(demo, "MCPStreamableHTTPTool"))
+        agent = self.enterContext(patch.object(demo, "Agent")).return_value.__aenter__.return_value
+        ping_warning = "ping is removed as of 2026-07-28; the method only works under mode='legacy'."
+
+        async def run(question):
+            warnings.warn_explicit(ping_warning, MCPDeprecationWarning, "_mcp.py", 683, module="agent_framework._mcp")
+            warnings.warn_explicit(
+                "Another MCP warning", MCPDeprecationWarning, "_mcp.py", 684, module="agent_framework._mcp"
+            )
+            warnings.warn_explicit(ping_warning, MCPDeprecationWarning, "other.py", 1, module="other")
+            return SimpleNamespace(messages=[], text="MCP")
+
+        agent.run = AsyncMock(side_effect=run)
+        with warnings.catch_warnings(record=True) as captured:
+            warnings.simplefilter("always")
+            await demo.ask("What is MCP?")
+            warnings.warn_explicit(ping_warning, MCPDeprecationWarning, "_mcp.py", 683, module="agent_framework._mcp")
+
+        self.assertEqual(
+            [str(warning.message) for warning in captured], ["Another MCP warning", ping_warning, ping_warning]
+        )
 
     def test_foundry_checks_the_effective_connection_and_full_path(self):
         demo = demo1_foundry_mcp

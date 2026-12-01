@@ -9,10 +9,12 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import warnings
 
 from agent_framework import Agent, MCPStreamableHTTPTool
 from agent_framework.openai import OpenAIChatClient
 from azure.identity import get_bearer_token_provider
+from mcp import MCPDeprecationWarning
 
 from demo import print_request
 from demo.config import Settings, apim_subscription_headers, credential, load_settings
@@ -124,9 +126,16 @@ async def ask(question: str, gateway: str = "ai-gateway") -> None:
     )
 
     # The agent opens and closes the MCP connection together with its own context.
-    async with Agent(client=client, name="asistente-learn", instructions=INSTRUCTIONS, tools=tools) as agent:
-        print_request("Pregunta al agente de Azure AI Gateway")
-        response = await agent.run(question)
+    with warnings.catch_warnings():
+        warnings.filterwarnings(
+            "ignore",
+            message="ping is removed as of 2026-07-28; the method only works under mode='legacy'\\.",
+            category=MCPDeprecationWarning,
+            module=r"^agent_framework\._mcp$",
+        )
+        async with Agent(client=client, name="asistente-learn", instructions=INSTRUCTIONS, tools=tools) as agent:
+            print_request("Pregunta al agente de Azure AI Gateway")
+            response = await agent.run(question)
 
     for message in response.messages:
         for content in message.contents:

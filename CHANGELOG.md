@@ -25,12 +25,14 @@ All notable changes to this project are documented in this file. The format foll
   500,000 to match it.
 - The session guide replaces the portal step that created the MCP tool, its connection and the agent with a check
   of the agent created by Terraform. `AGENTS.md` and the hints of `demo1_foundry_mcp.py` follow the same flow.
+- Each demo in the session guide opens with what it explains and a table of what each step demonstrates.
 
 ### Fixed
 
 - The `learn-mcp` API in API Management now forwards MCP requests to Microsoft Learn through the new
   `learn-mcp-backend` backend and `backendId`. With `serviceUrl` and `mcpProperties.endpoints`, API Management
   answered as its own MCP server and `tools/list` returned no tools.
-- Foundry agent traces reach Application Insights again. The project connection authenticates with the project
-  managed identity (`ProjectManagedIdentity`) instead of a key, which Application Insights rejects with local
-  authentication disabled, and the project identity gets Monitoring Metrics Publisher on Application Insights.
+- Foundry agent traces reach Application Insights. Both the account and the project Application Insights
+  connections authenticate with `ProjectManagedIdentity` instead of a key, which Application Insights rejects with
+  local authentication disabled, and both the account and the project identities get Monitoring Metrics Publisher
+  on Application Insights. Traces only arrived once the account-level connection and identity were changed.
