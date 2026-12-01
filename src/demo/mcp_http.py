@@ -14,6 +14,8 @@ from typing import Any
 
 import httpx
 
+from demo import print_request
+
 # Requested protocol version; the server answers with the version it agrees to, which every later request sends.
 PROTOCOL_VERSION = "2025-11-25"
 
@@ -71,6 +73,7 @@ class McpSession:
         return headers
 
     def _post(self, payload: dict[str, Any]) -> McpReply:
+        print_request(f"MCP {payload['method']}")
         response = self._http.post(self._url, json=payload, headers=self._headers())
         session_id = response.headers.get("Mcp-Session-Id")
         if session_id:

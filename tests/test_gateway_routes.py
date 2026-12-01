@@ -1,14 +1,17 @@
+import json
 import time
 import unittest
 from contextlib import redirect_stdout
+from datetime import UTC, datetime
 from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from azure.core.credentials import AccessToken
+from openai import APITimeoutError, BadRequestError
 
-from demo import config, demo1_foundry_mcp, demo2_ai_gateway_mcp
+from demo import config, demo1_foundry_mcp, demo2_ai_gateway_mcp, print_request
 from demo.mcp_http import McpReply
 
 
@@ -84,6 +87,89 @@ class GatewayRoutesTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(demo.review(), routed)
         definition.tools = []
         self.assertFalse(demo.review())
+
+    def test_request_time_uses_madrid_in_winter_and_summer(self):
+        for month, expected in ((1, "2026-01-15 13:30:00 CET"), (7, "2026-07-15 14:30:00 CEST")):
+            with self.subTest(month=month), patch("demo.datetime") as clock:
+                instant = datetime(2026, month, 15, 12, 30, tzinfo=UTC)
+                clock.now.side_effect = instant.astimezone
+                print_request("MCP tools/list")
+                self.assertIn(f"[{expected}] MCP tools/list\n", self.console.getvalue())
+
+    def test_foundry_burst_reports_timeout_and_continues(self):
+        demo = demo1_foundry_mcp
+        self.enterContext(patch.object(demo, "load_settings", return_value=self.settings))
+        self.enterContext(patch.object(demo, "_project"))
+        timeout = APITimeoutError(request=httpx.Request("POST", "https://foundry.example"))
+
+        with patch.object(demo, "_run", side_effect=[timeout, ([], "")]) as run:
+            demo.burst_agent(2, "What is MCP?")
+
+        self.assertEqual(run.call_count, 2)
+        output = self.console.getvalue()
+        self.assertRegex(output, r" CES?T\] \[01\] Pregunta a Foundry\n\[01\] Error de conexión con Foundry")
+        self.assertIn("[01] Error de conexión con Foundry: Request timed out.", output)
+        self.assertRegex(output, r" CES?T\] \[02\] Pregunta a Foundry\n\[02\] sin llamadas a herramientas")
+
+    def test_foundry_burst_distinguishes_tool_errors_from_other_bad_requests(self):
+        demo = demo1_foundry_mcp
+        self.enterContext(patch.object(demo, "load_settings", return_value=self.settings))
+        self.enterContext(patch.object(demo, "_project"))
+        request = httpx.Request("POST", "https://foundry.example/responses")
+        tool_error = BadRequestError(
+            "Error code: 400 - A user error occurred while executing a tool call.",
+            response=httpx.Response(400, request=request, headers={"x-request-id": "req-tool-01"}),
+            body={"code": "tool_user_error", "message": "A user error occurred while executing a tool call."},
+        )
+        other_error = BadRequestError(
+            "Unsupported input.", response=httpx.Response(400, request=request), body={"code": "invalid_input"},
+        )
+        with patch.object(demo, "_run", side_effect=[tool_error, other_error]):
+            demo.burst_agent(2, "What is MCP?")
+
+        rows = [line for line in self.console.getvalue().splitlines() if line.startswith(("[01]", "[02]"))]
+        self.assertIn("Foundry HTTP 400 · tool_user_error · falló la llamada a la herramienta", rows[0])
+        self.assertIn("request_id de Foundry: req-tool-01", rows[0])
+        self.assertNotRegex(rows[0], "403|429")
+        self.assertIn("Unsupported input.", rows[1])
+        self.assertNotRegex(rows[1], "herramienta|request_id")
+
+    def test_apim_burst_uses_one_session_and_prints_each_tool_response(self):
+        demo = demo1_foundry_mcp
+        self.enterContext(patch.object(demo, "load_settings", return_value=self.settings))
+        self.enterContext(patch.object(demo, "_project", side_effect=AssertionError("Unexpected Foundry request")))
+        management = self.enterContext(patch.object(config, "ApiManagementClient")).return_value.__enter__.return_value
+        management.subscription.list_secrets.return_value.primary_key = "apim-key"
+        methods = []
+        statuses = [200, 200, 429, 200, 200, 429]
+        responses = iter(statuses)
+
+        def handle(request):
+            self.assertEqual(str(request.url), self.settings.output("APIM_MCP_URL"))
+            self.assertEqual(request.headers["Ocp-Apim-Subscription-Key"], "apim-key")
+            payload = json.loads(request.content)
+            methods.append(payload["method"])
+            if payload["method"] == "initialize":
+                return httpx.Response(200, headers={"Mcp-Session-Id": "learn-session"}, json={
+                    "jsonrpc": "2.0", "id": payload["id"], "result": {"protocolVersion": "2025-11-25"},
+                })
+            self.assertEqual(request.headers["Mcp-Session-Id"], "learn-session")
+            if payload["method"] == "notifications/initialized":
+                return httpx.Response(202)
+            self.assertEqual(payload["params"], {"name": "microsoft_docs_search", "arguments": {"query": "APIM"}})
+            return httpx.Response(next(responses), json={"jsonrpc": "2.0", "id": payload["id"], "result": {}})
+
+        client = httpx.Client
+        transport = httpx.MockTransport(handle)
+        with patch("demo.mcp_http.httpx.Client", side_effect=lambda **kwargs: client(transport=transport, **kwargs)):
+            demo.burst(6, "APIM")
+
+        management.subscription.list_secrets.assert_called_once_with("rg-lab", "apim-lab", "learn-mcp-client")
+        self.assertEqual(methods, ["initialize", "notifications/initialized"] + ["tools/call"] * 6)
+        output = self.console.getvalue()
+        for attempt, status in enumerate(statuses, 1):
+            self.assertIn(f"[{attempt:02d}] tools/call → HTTP {status}", output)
+        self.assertNotIn("apim-key", output)
 
     def test_catalog_does_not_report_success_when_the_gateway_denies_tools_list(self):
         demo = demo2_ai_gateway_mcp

@@ -138,7 +138,7 @@ El mensaje clave es que la gobernanza vive en el gateway, no en el agente ni en 
 | :--- | :--- |
 | 1 | La herramienta del agente apunta a `APIM_MCP_URL` y el agente responde con datos de Learn obtenidos a través de APIM |
 | 2 | Las reglas se añaden en la política de la API, en directo, sin volver a desplegar el agente |
-| 3 | APIM corta las llamadas con un `429` cuando se supera el límite; quien llama es el servicio de agentes de Foundry, no tu equipo |
+| 3 | Desde tu equipo, una ráfaga de `tools/call` directos a APIM muestra los códigos HTTP reales con la misma suscripción del agente, sin esperar al modelo |
 | 4 | Un filtro de IP bloquea al agente con un `403`, igual que a cualquier otro cliente de la API |
 | 5 | APIM centraliza las métricas por código de respuesta, pero no ve lo que pasa dentro de la herramienta |
 
@@ -151,21 +151,34 @@ El mensaje clave es que la gobernanza vive en el gateway, no en el agente ni en 
    uv run python -m demo.demo1_foundry_mcp preguntar
    ```
 
-2. **Portal.** En la instancia de APIM, abre **APIs › MCP servers › Microsoft Learn MCP › Policies**. En `inbound`, conserva las reglas existentes y añade un límite de cinco llamadas por minuto:
+2. **Portal.** En **APIs › MCP servers › Microsoft Learn MCP › Policies**, abre el editor XML. Dentro de `<inbound>`, sustituye el límite anterior (o el `<choose>` que limitaba todos los `POST`) por este bloque. Si no había límite, añádelo después de `<base />`. Deja las reglas que eliminan credenciales fuera del `<choose>` y guarda:
 
    ```xml
-   <rate-limit-by-key calls="5" renewal-period="60" counter-key="@(context.Request.IpAddress)" />
+   <choose>
+      <when condition='@(context.Request.Method == "POST" &&
+         (string)context.Request.Body.As<JObject>(preserveContent: true)["method"] == "tools/call")'>
+         <rate-limit-by-key calls="5" renewal-period="60" counter-key="@(context.Subscription.Id)" />
+      </when>
+   </choose>
    ```
 
-   No retires las reglas `delete`: APIM valida la suscripción y elimina sus credenciales antes de reenviar la petición al servidor público de Learn. Terraform conserva los cambios de política que haces en directo.
+   Para explicarlo en directo: «Hemos configurado un ritmo de cinco llamadas a herramientas por minuto para esta suscripción. APIM frena las ráfagas; no cuenta hasta cinco para cerrar el paso hasta el minuto siguiente».
 
-3. Provoca el límite. Cada pregunta hace una o varias llamadas a la herramienta, así que en pocas preguntas aparece el `429`:
+   El límite solo se aplica a `tools/call`. Los `POST` de `initialize`, `notifications/initialized` y `tools/list`, así como los `GET` y `DELETE`, quedan fuera. `preserveContent: true` permite leer el método sin consumir el cuerpo que se reenvía a Learn. Terraform conserva los cambios de política que haces en directo.
+
+3. Prueba el límite sin llamar al modelo. Deja `learn-mcp-client` al menos 60 segundos sin tráfico de herramientas y comprueba que no sigue activo el filtro IP del paso 4. Desde la raíz del repositorio, envía seis búsquedas idénticas en una sola sesión MCP a `APIM_MCP_URL`:
 
    ```powershell
-   uv run python -m demo.demo1_foundry_mcp rafaga --veces 5
+   uv run python -m demo.demo1_foundry_mcp rafaga --veces 6
    ```
 
-4. **Portal.** Añade un filtro que solo permite un rango de documentación (RFC 5737), así que ninguna llamada real entra, y repite la ráfaga para ver el `403`:
+   Lee los códigos que aparecen, sin anunciar de antemano qué fila mostrará el `429`. En Basic v2, la capacidad inicial es de cinco llamadas y se recupera a razón de una cada 12 segundos. Además, [Microsoft documenta que el límite distribuido no es exacto](https://learn.microsoft.com/azure/api-management/api-management-sample-flexible-throttling#rate-limits). En el laboratorio pasaron seis llamadas en cuatro segundos: la recarga por sí sola no explica ese resultado, ni esa ráfaga establece que el límite sea seis.
+
+   Si las seis devuelven `200`, di «En esta ráfaga han pasado las seis; no hemos observado un rechazo». Para enseñar que la regla se ejecuta, [traza un `tools/call` en APIM](https://learn.microsoft.com/azure/api-management/api-management-howto-api-inspector) y busca `choose` con valor `true` seguido de `rate-limit-by-key` en `inbound`. Si aparece un `429`, muestra `Retry-After` si está presente. Para atribuir el rechazo a APIM y no al backend, contrasta su hora con `ResponseCode == 429` y `LastErrorReason == "RateLimitExceeded"` en **Monitoring › Logs**.
+
+   Antes de aplicar el filtro de IP, ejecuta `uv run python -m demo.demo2_ai_gateway_mcp herramientas --mcp apim`. Debe poder inicializar la sesión y listar las herramientas con la misma suscripción incluso si `tools/call` acaba de recibir un `429`.
+
+4. **Portal.** En Azure portal, abre tu instancia de API Management y ve a **APIs › MCP servers › Microsoft Learn MCP › Policies**. Estás editando la política de esa API, no la política global del servicio. En el editor de políticas, abre la vista de código y localiza `<inbound>`. Añade el filtro justo después de `<base />` y antes de las reglas existentes `set-header` y `rate-limit-by-key`. No reemplaces el documento ni elimines esas reglas: el filtro solo debe bloquear la petición antes de que llegue a Learn. Este rango de documentación (RFC 5737) no incluye direcciones IP reales, así que APIM debe rechazar las llamadas con `403`. Al pasar por Foundry, ese error de la herramienta puede aparecer como HTTP `400` (`A user error occurred while executing a tool call`). En **Monitoring › Logs** de APIM, el registro esperado muestra `ResponseCode` `403` y `LastErrorMessage` `Caller IP address is not allowed. Access denied.`:
 
    ```xml
    <ip-filter action="allow">
@@ -173,7 +186,18 @@ El mensaje clave es que la gobernanza vive en el gateway, no en el agente ni en 
    </ip-filter>
    ```
 
-5. Quita el filtro y enseña en API Management las métricas por código de respuesta. Recuerda que el gateway no ve lo que ocurre dentro de la herramienta: eso está en los registros del servidor MCP.
+   Guarda el filtro y ejecuta `uv run python -m demo.demo1_foundry_mcp rafaga --agente --veces 1`. Si ves `Foundry HTTP 400 · tool_user_error`, puedes afirmar que falló la llamada a la herramienta, no que APIM devolvió `403`. El `request_id`, cuando aparece, identifica la petición de Foundry; no lo uses como si fuera el `CorrelationId` de APIM. Para confirmar el filtro de IP, busca en el gateway una petición de `learn-mcp-client` a la hora del intento con `ResponseCode == 403` y el mensaje de IP denegada:
+
+   ```kusto
+   ApiManagementGatewayLogs
+   | where TimeGenerated > ago(15m)
+   | where ApiId contains "learn-mcp" or Url contains "/learn-mcp/mcp"
+   | where ResponseCode == 403
+   | project TimeGenerated, ApiId, ApimSubscriptionId, ResponseCode, LastErrorSource, LastErrorMessage
+   | order by TimeGenerated desc
+   ```
+
+5. **Portal.** En la misma política, elimina únicamente el bloque `<ip-filter>...</ip-filter>` y guarda los cambios; conserva el límite de llamadas y las reglas `set-header`. Así se restablece el acceso antes de enseñar las métricas por código de respuesta en API Management. Recuerda que el gateway no ve lo que ocurre dentro de la herramienta: eso está en los registros del servidor MCP.
 
 ## Demo 2: MCP federado en Azure AI Gateway
 

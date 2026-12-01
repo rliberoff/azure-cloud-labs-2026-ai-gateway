@@ -14,6 +14,7 @@ dependencies = [
   # MCP client and session recovery used by MCPStreamableHTTPTool of Agent Framework.
   "mcp~=2.3.0",
   "tenacity~=9.2.1",
+  "tzdata",
 ]
 
 [dependency-groups]

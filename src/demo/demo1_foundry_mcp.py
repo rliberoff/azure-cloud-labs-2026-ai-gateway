@@ -2,20 +2,22 @@
 
 Terraform creates the agent and its project connection with the full gateway endpoint; Foundry does not register
 or rewrite it. This client checks the configured route and shows the outcome of each tool call without changing the
-agent.
+agent. The rate-limit test calls the same MCP route directly, without waiting for model inference.
 """
 
 from __future__ import annotations
 
 import argparse
 
+import httpx
 from azure.ai.projects import AIProjectClient
-from openai import APIStatusError
+from openai import APIConnectionError, APIStatusError
 
-from demo.config import Settings, credential, load_settings
+from demo import print_request
+from demo.config import Settings, apim_subscription_headers, credential, load_settings
+from demo.mcp_http import McpSession
 
 AGENT_HINT = "Ejecuta 'azd provision resources' para que Terraform cree el agente."
-# Each question chains a few tool calls, so a short burst is enough to reach a low rate limit.
 DEFAULT_QUESTION = "Busca en Microsoft Learn qué es Azure API Management y resúmelo en dos frases."
 
 
@@ -29,6 +31,7 @@ def review() -> bool:
     expected_url = settings.output("APIM_MCP_URL").rstrip("/")
 
     with _project(settings) as project:
+        print_request(f"Consulta del agente {agent_name}")
         agent = project.agents.get(agent_name)
         latest = agent.versions.latest
         print(f"Agente {agent.name}, versión {latest.version}, modelo {getattr(latest.definition, 'model', '?')}\n")
@@ -43,6 +46,7 @@ def review() -> bool:
         for tool in mcp_tools:
             url = tool.server_url
             if tool.project_connection_id:
+                print_request("Consulta de la conexión MCP en Foundry")
                 url = project.connections.get(tool.project_connection_id.rsplit("/", 1)[-1]).target
             print(f"Herramienta MCP '{tool.server_label}'")
             if url and url.rstrip("/") == expected_url:
@@ -75,6 +79,7 @@ def _run(project: AIProjectClient, agent_name: str, question: str) -> tuple[list
             return calls, response.output_text
 
         # The demo agent may ask for approval of each call; the presenter approves them all.
+        print_request("Envío de aprobaciones MCP a Foundry")
         response = client.responses.create(
             previous_response_id=response.id,
             input=[
@@ -89,6 +94,7 @@ def ask(question: str) -> None:
     agent_name = settings.require("FOUNDRY_AGENT_NAME", AGENT_HINT)
 
     with _project(settings) as project:
+        print_request("Pregunta a Foundry")
         calls, answer = _run(project, agent_name, question)
 
     for call in calls:
@@ -96,20 +102,63 @@ def ask(question: str) -> None:
     print(f"\n{answer}")
 
 
-def burst(times: int, question: str) -> None:
+def burst(times: int, query: str) -> None:
+    settings = load_settings()
+    url = settings.output("APIM_MCP_URL")
+    headers = apim_subscription_headers(settings, settings.output("APIM_MCP_SUBSCRIPTION_ID"))
+    print(f"{times} llamadas a microsoft_docs_search en APIM, sin pasar por Foundry.\n")
+
+    with McpSession(url, headers) as session:
+        try:
+            init = session.initialize()
+        except httpx.RequestError as error:
+            raise SystemExit(f"Sin respuesta HTTP al inicializar MCP: {error}") from error
+        if not init.ok:
+            raise SystemExit(f"initialize → {init.summary()}")
+
+        for attempt in range(1, times + 1):
+            try:
+                reply = session.call_tool("microsoft_docs_search", {"query": query})
+            except httpx.RequestError as error:
+                print(f"[{attempt:02d}] tools/call → sin respuesta HTTP: {error}")
+                continue
+            retry_after = reply.headers.get("Retry-After")
+            suffix = f" · Retry-After: {retry_after}" if retry_after else ""
+            print(f"[{attempt:02d}] tools/call → {reply.summary()}{suffix}")
+
+
+def burst_agent(times: int, question: str) -> None:
     settings = load_settings()
     agent_name = settings.require("FOUNDRY_AGENT_NAME", AGENT_HINT)
     print(f"{times} preguntas seguidas al agente {agent_name}.\n")
 
     with _project(settings) as project:
         for attempt in range(1, times + 1):
+            print_request(f"[{attempt:02d}] Pregunta a Foundry")
             try:
                 calls, _ = _run(project, agent_name, question)
             except APIStatusError as error:
-                calls = [f"HTTP {error.status_code} de Foundry: {error.message}"]
+                parts = [f"Foundry HTTP {error.status_code}"]
+                if error.code:
+                    parts.append(error.code)
+                message = error.body.get("message") if isinstance(error.body, dict) else None
+                if (
+                    error.status_code == 400
+                    and error.code == "tool_user_error"
+                    and message == "A user error occurred while executing a tool call."
+                ):
+                    parts.append(
+                        "falló la llamada a la herramienta; Foundry no indicó el motivo. "
+                        "Consulta ApiManagementGatewayLogs para comprobar la causa."
+                    )
+                else:
+                    parts.append(message if isinstance(message, str) and message else error.message)
+                if error.request_id:
+                    parts.append(f"request_id de Foundry: {error.request_id}")
+                calls = [" · ".join(parts)]
+            except APIConnectionError as error:
+                calls = [f"Error de conexión con Foundry: {error}"]
             print(f"[{attempt:02d}] " + ("; ".join(calls) if calls else "sin llamadas a herramientas"))
-
-    print("\nLos errores 429 y 403 los pone API Management: el agente y el servidor MCP no han cambiado.")
 
 
 def main() -> None:
@@ -121,9 +170,10 @@ def main() -> None:
     command = commands.add_parser("preguntar", help="Pregunta al agente y muestra sus llamadas MCP.")
     command.add_argument("pregunta", nargs="?", default=DEFAULT_QUESTION)
 
-    command = commands.add_parser("rafaga", help="Preguntas seguidas para ver el límite y el filtro por IP.")
-    command.add_argument("--veces", type=int, default=5, help="Número de preguntas (por defecto 5).")
-    command.add_argument("--pregunta", default=DEFAULT_QUESTION)
+    command = commands.add_parser("rafaga", help="Prueba el límite con llamadas MCP directas a APIM.")
+    command.add_argument("--veces", type=int, default=6, help="Número de intentos (por defecto 6).")
+    command.add_argument("--agente", action="store_true", help="Envía preguntas por Foundry en lugar de tools/call.")
+    command.add_argument("--consulta", "--pregunta", help="Texto de búsqueda o pregunta para --agente.")
 
     args = parser.parse_args()
     if args.command == "revisar":
@@ -131,7 +181,12 @@ def main() -> None:
     elif args.command == "preguntar":
         ask(args.pregunta)
     else:
-        burst(args.veces, args.pregunta)
+        if args.veces < 1:
+            parser.error("--veces debe ser mayor que cero")
+        if args.agente:
+            burst_agent(args.veces, args.consulta or DEFAULT_QUESTION)
+        else:
+            burst(args.veces, args.consulta or "Azure API Management")
 
 
 if __name__ == "__main__":

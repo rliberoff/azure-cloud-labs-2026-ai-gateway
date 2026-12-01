@@ -14,6 +14,7 @@ from typing import Any
 
 import httpx
 
+from demo import print_request
 from demo.config import Settings, apim_subscription_headers, load_settings
 
 APIM_HINT = (
@@ -75,12 +76,15 @@ def _describe_card(title: str, card: dict[str, Any]) -> None:
 
 def show_cards() -> None:
     settings = load_settings()
+    print_request("Consulta de la tarjeta A2A directa")
     direct = httpx.get(settings.output("A2A_AGENT_CARD_URL"), timeout=30)
     direct.raise_for_status()
     _describe_card("Tarjeta del agente (directa, Azure Container Apps)", direct.json())
 
     gateway_card_url = settings.require("APIM_A2A_AGENT_CARD_URL", APIM_HINT)
-    gateway = httpx.get(gateway_card_url, headers=_subscription_headers(settings), timeout=30)
+    headers = _subscription_headers(settings)
+    print_request("Consulta de la tarjeta A2A en APIM")
+    gateway = httpx.get(gateway_card_url, headers=headers, timeout=30)
     if gateway.status_code != 200:
         print(f"La tarjeta a través de API Management responde HTTP {gateway.status_code}: {gateway.text[:200]}")
         return
@@ -95,7 +99,7 @@ def ask(question: str, direct: bool) -> None:
         url = settings.require("APIM_A2A_URL", APIM_HINT)
         headers = _subscription_headers(settings)
 
-    print(f"POST {url} (message/send)\n")
+    print_request(f"POST {url} (message/send)")
     response = _send_message(url, question, headers)
     print(f"HTTP {response.status_code}\n{_answer(response)}")
 
@@ -103,7 +107,7 @@ def ask(question: str, direct: bool) -> None:
 def ask_without_key(question: str) -> None:
     settings = load_settings()
     url = settings.require("APIM_A2A_URL", APIM_HINT)
-    print(f"POST {url} (message/send) sin clave de suscripción\n")
+    print_request(f"POST {url} (message/send) sin clave de suscripción")
     response = _send_message(url, question, {})
     print(f"HTTP {response.status_code}\n{_answer(response)}")
 
@@ -116,6 +120,7 @@ def burst(times: int, question: str) -> None:
 
     counts: dict[int, int] = {}
     for attempt in range(1, times + 1):
+        print_request(f"[{attempt:02d}] A2A message/send")
         response = _send_message(url, question, headers)
         counts[response.status_code] = counts.get(response.status_code, 0) + 1
         print(f"[{attempt:02d}] HTTP {response.status_code} · {_answer(response)[:90]}")
