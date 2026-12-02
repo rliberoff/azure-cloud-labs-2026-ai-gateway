@@ -17,7 +17,7 @@ Tu identidad necesita el rol Owner, o Contributor más Role Based Access Control
 
 Usa una suscripción y un entorno DEV autorizados. `swedencentral` admite Azure AI Gateway; comprueba por separado la disponibilidad y la cuota del modelo de Foundry. Tu identidad necesita poder leer las claves de las suscripciones de APIM (`listSecrets`): Terraform copia la de `learn-mcp-client` en la conexión de Foundry de la demo 1, y los ejemplos las leen al ejecutarse. Para el gateway dedicado, Terraform te asigna `AI Gateway User` en el workspace `default`; el gateway llama a Foundry con su propia identidad administrada.
 
-El modelo predeterminado es `gpt-5-mini` versión `2025-08-07`, con despliegue `GlobalStandard` y una capacidad de 500.000 tokens por minuto (TPM); Azure AI Gateway aplica ese mismo límite a cada identidad. Microsoft lo incluye en [Tier 0](https://learn.microsoft.com/azure/foundry/openai/quotas-limits) con una cuota predeterminada de 500.000 TPM, así que un entorno con los valores predeterminados consume toda la cuota predeterminada del modelo en la suscripción y la región; la misma tabla incluye `gpt-4.1-mini`, `o4-mini` y el modelo de embeddings `text-embedding-3-small`. La cuota real se comparte por suscripción, región, modelo y tipo de despliegue: comprueba la disponible en **Foundry › Manage › Quota** antes de aprovisionar. `GlobalStandard` puede procesar inferencias fuera de la región del recurso.
+El modelo predeterminado es `gpt-5-mini` versión `2025-08-07`, con despliegue `GlobalStandard` y una capacidad de 500.000 tokens por minuto (TPM); por defecto, Azure AI Gateway aplica ese mismo límite a cada identidad. Microsoft lo incluye en [Tier 0](https://learn.microsoft.com/azure/foundry/openai/quotas-limits) con una cuota predeterminada de 500.000 TPM, así que un entorno con los valores predeterminados consume toda la cuota predeterminada del modelo en la suscripción y la región; la misma tabla incluye `gpt-4.1-mini`, `o4-mini` y el modelo de embeddings `text-embedding-3-small`. La cuota real se comparte por suscripción, región, modelo y tipo de despliegue: comprueba la disponible en **Foundry › Manage › Quota** antes de aprovisionar. `GlobalStandard` puede procesar inferencias fuera de la región del recurso.
 
 ## Antes de la sesión
 
@@ -234,7 +234,19 @@ El mensaje clave es que la gobernanza se declara como código y se aplica por id
    uv run python -m demo.demo2_ai_gateway_mcp preguntar "¿Qué es un servidor MCP en Azure API Management?"
    ```
 
-4. Provoca el límite de peticiones del servidor de herramientas, cinco por minuto e identidad por defecto:
+   Cuando está activo, el límite también cuenta mensajes de la sesión MCP, como `initialize` y `ping`. Si el gateway responde `429`,
+   `preguntar` espera el `Retry-After` y reintenta hasta tres veces las operaciones de sesión y las dos búsquedas de
+   Learn. La ráfaga del paso siguiente muestra los `429` sin reintentarlos.
+
+4. Para demostrar el límite de peticiones, configúralo en cinco por minuto e identidad y revisa el plan antes de aprovisionar:
+
+   ```powershell
+   azd env set AIGW_TOOL_REQUESTS_PER_MINUTE 5
+   azd provision resources --preview
+   azd provision resources
+   ```
+
+   Después, provoca el límite:
 
    ```powershell
    uv run python -m demo.demo2_ai_gateway_mcp rafaga --veces 8
@@ -262,7 +274,9 @@ uv run python -m demo.demo2_ai_gateway_mcp preguntar --mcp apim "Busca en Micros
 
 El terminal muestra el alias de modelo en Azure AI Gateway y el endpoint MCP de APIM. Comprueba la llamada de herramienta en los registros de APIM y la inferencia en **Monitoring** del gateway dedicado si configuraste la telemetría. El filtro y el límite de peticiones del MCP federado no intervienen en esta variante; el límite de tokens del modelo sí.
 
-Para ajustar el límite de la ráfaga antes de la sesión, configura `AIGW_TOOL_REQUESTS_PER_MINUTE` en el entorno de `azd`. Revisa `azd provision resources --preview` antes de aplicar cambios de límites o de IP.
+Para ajustar el límite de la ráfaga antes de la sesión, configura `AIGW_TOOL_REQUESTS_PER_MINUTE` en el entorno de `azd`. El valor predeterminado es `0`, que desactiva la política de límite de peticiones sin desactivar el filtro de IP; un valor positivo aplica ese límite. El valor guardado en el entorno de `azd` tiene prioridad sobre el predeterminado de Terraform. Revisa `azd provision resources --preview` antes de aplicar cambios de límites o de IP.
+
+Para desactivar la política de límite de tokens por identidad del modelo en Azure AI Gateway, configura `AIGW_MODEL_TOKENS_PER_MINUTE` a `0` y revisa `azd provision resources --preview` antes de aprovisionar. Un valor positivo aplica la política con ese límite; el valor predeterminado es `500000`. Desactivar esta política no elimina la capacidad ni los límites del despliegue de Foundry.
 
 ## Demo 3: publicar un agente A2A detrás de API Management
 

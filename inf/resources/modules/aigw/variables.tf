@@ -46,9 +46,14 @@ variable "model" {
 }
 
 variable "model_tokens_per_minute" {
-  description = "(Required) Tokens per minute that each caller identity may consume from the model."
+  description = "(Required) Tokens per minute that each caller identity may consume from the model; 0 disables the gateway token limit policy."
   type        = number
   nullable    = false
+
+  validation {
+    condition     = var.model_tokens_per_minute >= 0
+    error_message = "The model_tokens_per_minute must be zero or a positive number."
+  }
 }
 
 variable "model_alias" {
@@ -75,9 +80,14 @@ variable "tool_server" {
 }
 
 variable "tool_requests_per_minute" {
-  description = "(Required) Tool server requests per minute allowed to each caller identity."
+  description = "(Required) Tool server requests per minute allowed to each caller identity; 0 disables the request rate limit policy."
   type        = number
   nullable    = false
+
+  validation {
+    condition     = var.tool_requests_per_minute >= 0
+    error_message = "The tool_requests_per_minute must be zero or a positive number."
+  }
 }
 
 variable "allowed_caller_cidr_ranges" {

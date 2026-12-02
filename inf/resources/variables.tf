@@ -155,14 +155,14 @@ variable "aigw_model_alias" {
 }
 
 variable "aigw_model_tokens_per_minute" {
-  description = "(Optional) Tokens per minute that each caller identity may consume from the model through Azure AI Gateway. Defaults to 500000, the capacity of the default model deployment."
+  description = "(Optional) Tokens per minute that each caller identity may consume from the model through Azure AI Gateway; 0 disables the gateway token limit policy. Defaults to 500000, the capacity of the default model deployment."
   type        = number
-  default     = 500000
+  default     = 0
   nullable    = false
 
   validation {
-    condition     = var.aigw_model_tokens_per_minute >= 1
-    error_message = "The aigw_model_tokens_per_minute must be a positive number."
+    condition     = var.aigw_model_tokens_per_minute >= 0
+    error_message = "The aigw_model_tokens_per_minute must be zero or a positive number."
   }
 }
 
@@ -208,14 +208,14 @@ variable "aigw_tool_server" {
 }
 
 variable "aigw_tool_requests_per_minute" {
-  description = "(Optional) Requests per minute that each caller identity may send to the federated MCP server. Defaults to 5, low enough for the demo to show a 429. Set it with 'azd env set AIGW_TOOL_REQUESTS_PER_MINUTE <number>'."
+  description = "(Optional) Requests per minute that each caller identity may send to the federated MCP server. Defaults to 0, which disables the request rate limit policy. Set it with 'azd env set AIGW_TOOL_REQUESTS_PER_MINUTE <number>'."
   type        = number
-  default     = 5
+  default     = 0
   nullable    = false
 
   validation {
-    condition     = var.aigw_tool_requests_per_minute >= 1
-    error_message = "The aigw_tool_requests_per_minute must be a positive number."
+    condition     = var.aigw_tool_requests_per_minute >= 0
+    error_message = "The aigw_tool_requests_per_minute must be zero or a positive number."
   }
 }
 

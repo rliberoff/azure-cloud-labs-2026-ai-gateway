@@ -11,10 +11,12 @@ import asyncio
 import json
 import warnings
 
+import httpx2
 from agent_framework import Agent, MCPStreamableHTTPTool
 from agent_framework.openai import OpenAIChatClient
 from azure.identity import get_bearer_token_provider
-from mcp import MCPDeprecationWarning
+from mcp import Client, MCPDeprecationWarning
+from mcp.client.streamable_http import streamable_http_client
 
 from demo import print_request
 from demo.config import Settings, apim_subscription_headers, credential, load_settings
@@ -30,6 +32,46 @@ INSTRUCTIONS = (
 )
 
 RESPONSE_HEADERS = ("Retry-After", "X-RateLimit-Remaining", "X-RateLimit-Limit")
+RETRYABLE_MCP_METHODS = {"initialize", "notifications/initialized", "ping", "tools/list"}
+RETRYABLE_MCP_TOOLS = {"learn_microsoft_docs_search", "learn_microsoft_code_sample_search"}
+
+
+class RateLimitRetryTransport(httpx2.AsyncBaseTransport):
+    def __init__(self, transport: httpx2.AsyncBaseTransport) -> None:
+        self._transport = transport
+
+    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+        retryable = False
+        if request.method == "POST":
+            try:
+                payload = json.loads(await request.aread())
+                method = payload.get("method")
+                retryable = method in RETRYABLE_MCP_METHODS or (
+                    method == "tools/call" and payload.get("params", {}).get("name") in RETRYABLE_MCP_TOOLS
+                )
+            except (ValueError, AttributeError):
+                pass
+
+        for attempt in range(4):
+            response = await self._transport.handle_async_request(request)
+            retry_after = response.headers.get("Retry-After", "")
+            if not (
+                retryable
+                and response.status_code == 429
+                and attempt < 3
+                and retry_after.isascii()
+                and retry_after.isdecimal()
+                and int(retry_after) <= 60
+            ):
+                return response
+            delay = max(1, int(retry_after))
+            await response.aclose()
+            print(f"Servidor MCP: límite alcanzado; reintentando en {delay} s.")
+            await asyncio.sleep(delay)
+        raise RuntimeError("Unreachable retry state")
+
+    async def aclose(self) -> None:
+        await self._transport.aclose()
 
 
 def _authorization_header() -> dict[str, str]:
@@ -117,15 +159,6 @@ async def ask(question: str, gateway: str = "ai-gateway") -> None:
         return await asyncio.to_thread(token_provider)
 
     client = OpenAIChatClient(model=model_alias, base_url=model_base_url, api_key=gateway_token)
-    tools = MCPStreamableHTTPTool(
-        name="recepcion",
-        url=mcp_url,
-        static_headers=mcp_headers,
-        load_prompts=False,
-        approval_mode="never_require",
-    )
-
-    # The agent opens and closes the MCP connection together with its own context.
     with warnings.catch_warnings():
         warnings.filterwarnings(
             "ignore",
@@ -133,9 +166,21 @@ async def ask(question: str, gateway: str = "ai-gateway") -> None:
             category=MCPDeprecationWarning,
             module=r"^agent_framework\._mcp$",
         )
-        async with Agent(client=client, name="asistente-learn", instructions=INSTRUCTIONS, tools=tools) as agent:
-            print_request("Pregunta al agente de Azure AI Gateway")
-            response = await agent.run(question)
+        retry_transport = RateLimitRetryTransport(httpx2.AsyncHTTPTransport()) if gateway == "ai-gateway" else None
+        async with httpx2.AsyncClient(headers=mcp_headers, timeout=30, transport=retry_transport) as http_client:
+            transport = streamable_http_client(mcp_url, http_client=http_client)
+            async with Client(transport, mode="legacy", read_timeout_seconds=210) as mcp_client:
+                tools = MCPStreamableHTTPTool(
+                    name="recepcion",
+                    mcp_client=mcp_client,
+                    load_prompts=False,
+                    approval_mode="never_require",
+                )
+                async with Agent(
+                    client=client, name="asistente-learn", instructions=INSTRUCTIONS, tools=tools
+                ) as agent:
+                    print_request("Pregunta al agente de Azure AI Gateway")
+                    response = await agent.run(question)
 
     for message in response.messages:
         for content in message.contents:

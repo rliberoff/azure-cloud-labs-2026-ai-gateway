@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
+import httpx2
 from azure.core.credentials import AccessToken
 from mcp import MCPDeprecationWarning
 from openai import APITimeoutError, BadRequestError
@@ -42,6 +43,9 @@ class GatewayRoutesTests(unittest.IsolatedAsyncioTestCase):
         management = self.enterContext(patch.object(config, "ApiManagementClient")).return_value.__enter__.return_value
         management.subscription.list_secrets.return_value.primary_key = "apim-key"
         model = self.enterContext(patch.object(demo, "OpenAIChatClient"))
+        http = self.enterContext(patch.object(demo.httpx2, "AsyncClient"))
+        transport = self.enterContext(patch.object(demo, "streamable_http_client"))
+        mcp = self.enterContext(patch.object(demo, "Client"))
         tools = self.enterContext(patch.object(demo, "MCPStreamableHTTPTool"))
         agent = self.enterContext(patch.object(demo, "Agent")).return_value.__aenter__.return_value
         agent.run = AsyncMock(return_value=SimpleNamespace(messages=[], text="MCP"))
@@ -52,8 +56,19 @@ class GatewayRoutesTests(unittest.IsolatedAsyncioTestCase):
         ):
             with self.subTest(gateway=gateway):
                 await demo.ask("What is MCP?", gateway)
-                self.assertEqual(tools.call_args.kwargs["url"], self.settings.output(url_key))
-                self.assertEqual(tools.call_args.kwargs["static_headers"], headers)
+                self.assertEqual(http.call_args.kwargs["headers"], headers)
+                self.assertEqual(http.call_args.kwargs["timeout"], 30)
+                if gateway == "ai-gateway":
+                    self.assertIsInstance(http.call_args.kwargs["transport"], demo.RateLimitRetryTransport)
+                else:
+                    self.assertIsNone(http.call_args.kwargs["transport"])
+                transport.assert_called_with(
+                    self.settings.output(url_key), http_client=http.return_value.__aenter__.return_value
+                )
+                mcp.assert_called_with(transport.return_value, mode="legacy", read_timeout_seconds=210)
+                self.assertIs(tools.call_args.kwargs["mcp_client"], mcp.return_value.__aenter__.return_value)
+                mcp.return_value.__aexit__.assert_awaited()
+                http.return_value.__aexit__.assert_awaited()
                 self.assertEqual(model.call_args.kwargs["base_url"], self.settings.output("AI_GATEWAY_MODEL_BASE_URL"))
                 self.assertEqual(model.call_args.kwargs["model"], "chat")
                 self.assertEqual(await model.call_args.kwargs["api_key"](), "gateway-token")
@@ -64,12 +79,55 @@ class GatewayRoutesTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("apim-key", self.console.getvalue())
         self.assertNotIn("gateway-token", self.console.getvalue())
 
+    async def test_rate_limit_retry_respects_delay_and_replays_read_only_requests(self):
+        demo = demo2_ai_gateway_mcp
+        requests = []
+
+        def handle(request):
+            requests.append(json.loads(request.content))
+            if len(requests) == 1:
+                return httpx2.Response(429, headers={"Retry-After": "10"})
+            return httpx2.Response(200)
+
+        transport = demo.RateLimitRetryTransport(httpx2.MockTransport(handle))
+        with patch.object(demo.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            async with httpx2.AsyncClient(transport=transport) as client:
+                response = await client.post("https://aigw.example/mcp", json={"method": "ping"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(requests, [{"method": "ping"}, {"method": "ping"}])
+        sleep.assert_awaited_once_with(10)
+
+    async def test_rate_limit_retry_is_bounded_and_does_not_repeat_unknown_tools(self):
+        demo = demo2_ai_gateway_mcp
+        for method, params, retry_after, expected in (
+            ("tools/call", {"name": "learn_microsoft_docs_search"}, "1", 4),
+            ("tools/call", {"name": "other_tool"}, "1", 1),
+            ("ping", {}, "invalid", 1),
+            ("ping", {}, "61", 1),
+        ):
+            with self.subTest(method=method, params=params, retry_after=retry_after):
+                handler = Mock(side_effect=lambda request, delay=retry_after: httpx2.Response(
+                    429, headers={"Retry-After": delay}
+                ))
+                transport = demo.RateLimitRetryTransport(httpx2.MockTransport(handler))
+                with patch.object(demo.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+                    async with httpx2.AsyncClient(transport=transport) as client:
+                        response = await client.post(
+                            "https://aigw.example/mcp", json={"method": method, "params": params}
+                        )
+                self.assertEqual(response.status_code, 429)
+                self.assertEqual(handler.call_count, expected)
+                self.assertEqual(sleep.await_count, expected - 1)
+
     async def test_agent_suppresses_only_the_known_ping_warning(self):
         demo = demo2_ai_gateway_mcp
         self.enterContext(patch.object(demo, "load_settings", return_value=self.settings))
         self.enterContext(patch.object(demo, "_mcp_connection", return_value=("https://aigw.example/mcp", {})))
         self.enterContext(patch.object(demo, "credential"))
         self.enterContext(patch.object(demo, "OpenAIChatClient"))
+        self.enterContext(patch.object(demo.httpx2, "AsyncClient"))
+        self.enterContext(patch.object(demo, "streamable_http_client"))
+        self.enterContext(patch.object(demo, "Client"))
         self.enterContext(patch.object(demo, "MCPStreamableHTTPTool"))
         agent = self.enterContext(patch.object(demo, "Agent")).return_value.__aenter__.return_value
         ping_warning = "ping is removed as of 2026-07-28; the method only works under mode='legacy'."

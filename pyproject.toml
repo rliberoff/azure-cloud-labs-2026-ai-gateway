@@ -11,6 +11,7 @@ dependencies = [
   "azure-identity~=1.27.0",
   "azure-mgmt-apimanagement~=5.0.0",
   "httpx~=0.28.1",
+  "httpx2~=2.16.2",
   # MCP client and session recovery used by MCPStreamableHTTPTool of Agent Framework.
   "mcp~=2.3.0",
   "tenacity~=9.2.1",

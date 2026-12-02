@@ -107,14 +107,14 @@ resource "azapi_resource" "model" {
         modelVersion = var.model.version
       }
       supportedEndpoints = ["/openai/v1/chat/completions", "/openai/v1/responses"]
-      policies = [
+      policies = var.model_tokens_per_minute > 0 ? [
         {
           type       = "tokenLimit"
           count      = var.model_tokens_per_minute
           period     = "minute"
           counterKey = ["identity"]
         }
-      ]
+      ] : []
     }
   }
 }
@@ -175,14 +175,14 @@ resource "azapi_resource" "tool_server" {
         }
       ]
       policies = concat(
-        [
+        var.tool_requests_per_minute > 0 ? [
           {
             type       = "requestRateLimit"
             count      = var.tool_requests_per_minute
             period     = "minute"
             counterKey = ["identity"]
           }
-        ],
+        ] : [],
         local.ip_filter_policies
       )
     }
